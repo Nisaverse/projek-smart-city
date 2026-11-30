@@ -134,7 +134,7 @@
                 <div class="control-inner-box mt-3">
                     <div class="d-flex flex-column gap-3">
                         <!-- Mode Otomatis -->
-                        <button type="button" class="mode-btn active-mode" id="btnModeAuto" onclick="setControlMode('auto', true)">
+                        <button type="button" class="mode-btn active-mode" id="btnModeAuto" data-mode="auto">
                             <div class="d-flex align-items-center gap-3">
                                 <div class="mode-icon-box" style="width: 40px; height: 40px; background: rgba(11, 19, 43, 0.08); color: #0b132b; border-radius: 10px; display: flex; align-items: center; justify-content: center;">
                                     <i class="fas fa-robot fa-lg"></i>
@@ -148,7 +148,7 @@
                         </button>
 
                         <!-- Mode Manual -->
-                        <button type="button" class="mode-btn" id="btnModeManual" onclick="setControlMode('manual', true)">
+                        <button type="button" class="mode-btn" id="btnModeManual" data-mode="manual">
                             <div class="d-flex align-items-center gap-3">
                                 <div class="mode-icon-box" style="width: 40px; height: 40px; background: rgba(245, 158, 11, 0.1); color: #d97706; border-radius: 10px; display: flex; align-items: center; justify-content: center;">
                                     <i class="fas fa-hand-paper fa-lg"></i>
@@ -167,6 +167,7 @@
                             <span><i class="fas fa-info-circle me-1"></i> Status Sistem: <span class="fw-bold text-dark" id="currentModeLabel">Otomatis</span></span>
                             <span id="modeStatusBadge" class="badge bg-warning text-dark px-2 py-1"><i class="fas fa-lock me-1"></i> Terkunci</span>
                         </div>
+                        <div class="mt-2 small text-muted" id="controlFeedbackText">Siap mengirim perintah kontrol.</div>
                     </div>
                 </div>
             </div>
@@ -195,7 +196,7 @@
                                     <small class="text-muted" style="font-size: 0.75rem;">Status: <span id="relay{{ $i }}StatusText" class="fw-semibold text-danger">Mati (Off)</span></small>
                                 </div>
                                 <div class="form-check form-switch fs-4 m-0">
-                                    <input class="form-check-input relay-switch" type="checkbox" role="switch" id="relay{{ $i }}Switch" onchange="toggleRelay({ $i }, true)">
+                                    <input class="form-check-input relay-switch" type="checkbox" role="switch" id="relay{{ $i }}Switch" data-relay="{{ $i }}">
                                 </div>
                             </div>
                         </div>
@@ -216,7 +217,17 @@
 
 @push('scripts')
 <script>
+    const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '{{ csrf_token() }}';
+    const SYNC_COOLDOWN_MS = 6000;
     let lastUserActionAt = 0;
+    let isSendingCommand = false;
+
+    function setFeedback(message, isError = false) {
+        const el = document.getElementById('controlFeedbackText');
+        if (!el) return;
+        el.textContent = message;
+        el.className = isError ? 'mt-2 small text-danger fw-semibold' : 'mt-2 small text-muted';
+    }
 
     function normalizeMode(rawMode) {
         if (!rawMode) return null;
@@ -287,8 +298,10 @@
         localStorage.setItem('iot_relay_states', JSON.stringify(relayStates));
     }
 
-    function setControlMode(mode, sendRequest = true) {
+    async function setControlMode(mode, sendRequest = true) {
+        const previousMode = localStorage.getItem('iot_system_mode') || 'auto';
         const normalized = normalizeMode(mode) || 'auto';
+
         if (sendRequest) {
             lastUserActionAt = Date.now();
         }
@@ -296,23 +309,44 @@
 
         if (!sendRequest) return;
 
-        fetch('/iot/control', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': '{{ csrf_token() }}'
-            },
-            body: JSON.stringify({
-                device: 'lighting_mode',
-                sector: 'all',
-                action: normalized
-            })
-        }).catch(err => console.error('Gagal kirim mode:', err));
+        isSendingCommand = true;
+        try {
+            const res = await fetch('/iot/control', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': CSRF_TOKEN
+                },
+                body: JSON.stringify({
+                    device: 'lighting_mode',
+                    sector: 'all',
+                    action: normalized
+                })
+            });
+
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.status === 'error') {
+                applyModeUI(previousMode);
+                setFeedback(data.message || 'Gagal mengirim perubahan mode ke broker MQTT.', true);
+                return;
+            }
+
+            lastUserActionAt = Date.now();
+            setFeedback(data.message || `Mode ${normalized} berhasil dikirim.`);
+        } catch (err) {
+            applyModeUI(previousMode);
+            setFeedback('Terjadi kesalahan jaringan saat mengirim mode.', true);
+            console.error('Gagal kirim mode:', err);
+        } finally {
+            isSendingCommand = false;
+        }
     }
 
-    function toggleRelay(relayId, sendRequest = true) {
+    async function toggleRelay(relayId, sendRequest = true) {
         const sw = document.getElementById(`relay${relayId}Switch`);
         const isChecked = sw ? sw.checked : false;
+        const previousState = !isChecked;
 
         if (sendRequest) {
             lastUserActionAt = Date.now();
@@ -321,37 +355,49 @@
 
         if (!sendRequest) return;
 
-        fetch('/iot/control', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': '{{ csrf_token() }}'
-            },
-            body: JSON.stringify({
-                device: 'lamp',
-                sector: relayId,
-                action: isChecked
-            })
-        })
-        .then(res => res.json())
-        .then(data => {
-            if (data && data.message) {
-                console.log('Respon Kontrol Relay:', data.message);
+        isSendingCommand = true;
+        try {
+            const res = await fetch('/iot/control', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': CSRF_TOKEN
+                },
+                body: JSON.stringify({
+                    device: 'lamp',
+                    sector: relayId,
+                    action: isChecked
+                })
+            });
+
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.status === 'error') {
+                applyRelayUI(relayId, previousState);
+                setFeedback(data.message || `Gagal mengirim perintah Sektor ${relayId} ke broker MQTT.`, true);
+                return;
             }
-        })
-        .catch(err => console.error('Gagal kirim perintah relay:', err));
+
+            lastUserActionAt = Date.now();
+            setFeedback(data.message || `Perintah Sektor ${relayId} berhasil dikirim.`);
+        } catch (err) {
+            applyRelayUI(relayId, previousState);
+            setFeedback(`Gagal menghubungi server untuk Sektor ${relayId}.`, true);
+            console.error('Gagal kirim perintah relay:', err);
+        } finally {
+            isSendingCommand = false;
+        }
     }
 
     async function syncControlStateFromServer() {
-        // Hindari menimpa status saat pengguna baru saja menekan tombol (< 2.5 detik)
-        if (Date.now() - lastUserActionAt < 2500) {
+        if (isSendingCommand || (Date.now() - lastUserActionAt < SYNC_COOLDOWN_MS)) {
             return;
         }
 
         try {
-            const [stateRes, lampsRes] = await Promise.all([
+            const [stateRes, lampRes] = await Promise.all([
                 fetch('/api/control/state', { cache: 'no-store' }),
-                fetch('/api/lamps', { cache: 'no-store' })
+                fetch('/api/lamp', { cache: 'no-store' })
             ]);
 
             if (stateRes.ok) {
@@ -362,15 +408,15 @@
                 }
             }
 
-            if (lampsRes.ok) {
-                const lampsData = await lampsRes.json();
+            if (lampRes.ok) {
+                const lampsData = await lampRes.json();
                 for (let i = 1; i <= 4; i++) {
                     const code = 'L0' + i;
                     const item = lampsData[code];
                     if (item && typeof item.status === 'string') {
                         const st = item.status.toLowerCase();
-                        if (st === 'on' || st === 'off') {
-                            applyRelayUI(i, st === 'on');
+                        if (st === 'on' || st === 'off' || st === 'active' || st === 'inactive') {
+                            applyRelayUI(i, st === 'on' || st === 'active');
                         }
                     }
                 }
@@ -381,6 +427,18 @@
     }
 
     document.addEventListener('DOMContentLoaded', () => {
+        document.querySelectorAll('.mode-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                setControlMode(btn.dataset.mode, true);
+            });
+        });
+
+        document.querySelectorAll('.relay-switch').forEach(sw => {
+            sw.addEventListener('change', () => {
+                toggleRelay(Number(sw.dataset.relay), true);
+            });
+        });
+
         const currentMode = localStorage.getItem('iot_system_mode') || 'auto';
         applyModeUI(currentMode);
 
@@ -392,7 +450,7 @@
         }
 
         syncControlStateFromServer();
-        setInterval(syncControlStateFromServer, 2000);
+        setInterval(syncControlStateFromServer, 2500);
     });
 </script>
 @endpush
