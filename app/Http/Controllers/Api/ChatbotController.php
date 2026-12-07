@@ -108,9 +108,13 @@ Aturan Wajib Penulisan Jawaban:
 
         $cleanReply = trim(str_replace('*', '', $reply));
 
-        return response()->json([
-            'output' => $cleanReply
-        ]);
+        // Hapus blok <think>...</think> jika model Qwen mengeluarkan proses berpikir
+$noThinkReply = preg_replace('/<think>.*?<\/think>/s', '', $reply);
+$cleanReply = trim(str_replace('*', '', $noThinkReply));
+
+return response()->json([
+    'output' => $cleanReply
+]);
     }
 
     private function askGroq(string $systemPrompt, string $userMessage): ?string
@@ -126,7 +130,7 @@ Aturan Wajib Penulisan Jawaban:
                 ->timeout(15)
                 ->withToken($apiKey)
                 ->post('https://api.groq.com/openai/v1/chat/completions', [
-                 'model' => 'openai/gpt-oss-120b',
+                 'model' => 'qwen/qwen3.8-27b',
                     'messages' => [
                         ['role' => 'system', 'content' => $systemPrompt],
                         ['role' => 'user', 'content' => $userMessage],
