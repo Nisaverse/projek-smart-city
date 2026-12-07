@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\LoginController;
 use App\Http\Controllers\IoTControlController;
+use App\Http\Controllers\Api\ChatbotController;
 
 // ===== HALAMAN PENGUNJUNG (PUBLIC - TANPA MIDDLEWARE) =====
 Route::get('/pengunjung', function () {
@@ -12,6 +13,11 @@ Route::get('/pengunjung', function () {
 
 // Rute API agar halaman pengunjung bisa mengambil data monitoring secara real-time
 Route::get('/api/public-environment', [DashboardController::class, 'publicEnvironmentData']);
+
+// Rute API Chatbot Sity (Public - Tanpa Login Admin & Tanpa CSRF)
+Route::middleware('throttle:10,1')
+    ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class])
+    ->post('/api/chat-smartcity', [ChatbotController::class, 'sendMessage']);
 
 // ===== LOGIN ROUTES (PUBLIC - TANPA MIDDLEWARE) =====
 Route::get('/login', [LoginController::class, 'showLoginForm'])->name('login');
@@ -78,4 +84,6 @@ Route::middleware('admin')->group(function () {
     // Toggle Auto Sensor ON/OFF
     Route::post('/api/auto-sensor/toggle', [DashboardController::class, 'toggleAutoSensor']);
 
+
+    
 });
