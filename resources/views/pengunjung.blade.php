@@ -678,11 +678,14 @@
       chatBody.scrollTop = chatBody.scrollHeight;
 
       try {
-        const response = await fetch('https://analyst-coupons-fridge-cheaper.trycloudflare.com/webhook/chat-smartcity', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: message })
-        });
+        const response = await fetch('/api/chat-smartcity', {
+       method: 'POST',
+       headers: {
+         'Content-Type': 'application/json',
+         'Accept': 'application/json'
+       },
+       body: JSON.stringify({ message: message })
+     });
 
         const data = await response.json();
         document.getElementById(loadingId)?.remove();
